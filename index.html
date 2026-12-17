@@ -1,11 +1,8 @@
-<!DOCTYPE html>
-<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>StudyTrack 線上展示</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
-:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 /* Layout: Apple 官網語言——淺灰底 + 白色毛玻璃面板 + 一個藍色重點色；頂部是半透明玻璃導覽列。每個操作下方秀出「剛剛執行的 SQL」 */
 :root{
   --bg:#F5F5F7; --fg:#1D1D1F; --muted:#6E6E73; --soft:#86868B;
@@ -200,12 +197,13 @@ button:active,.presets button:active{transform:scale(.94)}
 .week{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr))}
 .delta{font-size:12px;font-weight:600}
 .up{color:var(--ok)} .down{color:var(--bad)}
+.savebadge{font-size:12px;font-weight:600;color:var(--ok);background:rgba(52,199,89,.12);border-radius:999px;padding:3px 10px;white-space:nowrap;cursor:default}
+.savebadge[data-st=fresh]{color:var(--muted,#86868b);background:rgba(134,134,139,.12)}
+.savebadge[data-st=fail]{color:var(--bad);background:rgba(255,59,48,.12)}
 </style>
-</head><body>
-
 
 <header><div class="wrap">
-  <div class="brand"><i>✓</i>StudyTrack</div>
+  <div class="brand"><i>✓</i>StudyTrack</div><span id="saveBadge" class="savebadge" title="資料存在這台電腦的瀏覽器裡" onclick="go('tasks')"></span>
   <nav id="nav">
     <a href="#home">總覽</a><a href="#tasks">我的待辦</a><a href="#study">讀書紀錄</a><a href="#remind">提醒</a><a href="#rewards">獎勵</a><a href="#calendar">月曆</a><a href="#insights">數據分析</a><a href="#sql">SQL 實驗室</a><a href="#schema">資料庫設計</a>
   </nav>
@@ -248,8 +246,8 @@ button:active,.presets button:active{transform:scale(.94)}
 </section>
 
 <section data-view="tasks" hidden>
-  <div><div class="eyebrow">我的待辦</div><h2>選一位同學，看他接下來要做什麼</h2><p class="lead">打勾就會真的更新資料庫（UPDATE），新增待辦會真的寫進去（INSERT）。示範用的改動只存在這個分頁，重新整理就會回到原始資料。</p></div>
-  <div class="controls"><label for="stuT">學生<select id="stuT"></select></label><button class="ghost" onclick="resetDB()">還原原始資料</button></div>
+  <div><div class="eyebrow">我的待辦</div><h2>選一位同學，看他接下來要做什麼</h2><p class="lead">打勾就會真的更新資料庫（UPDATE），新增待辦會真的寫進去（INSERT）。改動會自動存在這台電腦的瀏覽器，重新整理後還在；按「還原原始資料」可回到示範資料。</p></div>
+  <div class="controls"><label for="stuT">學生<select id="stuT"></select></label><button class="ghost" onclick="exportDB()">匯出資料 (.db)</button><button class="ghost" onclick="$('#impFile').click()">匯入資料</button><input type="file" id="impFile" accept=".db,.sqlite,.sqlite3" hidden onchange="importDB(this)"><button class="ghost" onclick="resetDB()">還原原始資料</button></div>
   <div class="grid g2">
     <div class="card"><h3>還沒完成的待辦</h3><p class="muted small" style="margin:2px 0 8px">依截止時間排序</p><div id="taskList"></div></div>
     <div class="grid" style="align-content:start">
@@ -640,7 +638,18 @@ function buildDB(){
   }
 }
 function q(sql, params){ const st = db.prepare(sql); if(params) st.bind(params); const out=[]; while(st.step()) out.push(st.getAsObject()); st.free(); return out; }
-function exec(sql, params){ const st = db.prepare(sql); st.run(params||[]); st.free(); }
+function exec(sql, params){ const st = db.prepare(sql); st.run(params||[]); st.free(); saveSoon(); }
+/* 自動儲存：把整個資料庫存在這台電腦的瀏覽器（IndexedDB），重新整理後還在 */
+const IDB_NAME='studytrack', IDB_STORE='db', IDB_KEY='main-v1';
+function idb(){ return new Promise((ok,no)=>{ try{ const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(IDB_STORE); r.onsuccess=()=>ok(r.result); r.onerror=()=>no(r.error); }catch(e){ no(e); } }); }
+async function idbGet(){ try{ const d=await idb(); return await new Promise(ok=>{ const g=d.transaction(IDB_STORE).objectStore(IDB_STORE).get(IDB_KEY); g.onsuccess=()=>ok(g.result||null); g.onerror=()=>ok(null); }); }catch(e){ return null; } }
+async function idbPut(v){ try{ const d=await idb(); await new Promise(ok=>{ const t=d.transaction(IDB_STORE,'readwrite'); v===null?t.objectStore(IDB_STORE).delete(IDB_KEY):t.objectStore(IDB_STORE).put(v,IDB_KEY); t.oncomplete=ok; t.onerror=ok; }); return true; }catch(e){ return false; } }
+let _saveT=null;
+function saveSoon(){ clearTimeout(_saveT); _saveT=setTimeout(saveNow,400); }
+async function saveNow(){ try{ const bytes=db.export(); db.create_function('NOW', () => NOW); const ok=await idbPut({bytes, at:Date.now()}); setSaveBadge(ok?'saved':'fail'); }catch(e){ setSaveBadge('fail'); } }
+function setSaveBadge(st, at){ const b=document.getElementById('saveBadge'); if(!b) return; const t=new Date(at||Date.now()); const hm=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
+  b.textContent = st==='saved' ? '● 已自動儲存 '+hm : st==='loaded' ? '● 已載入上次的資料（'+hm+' 存）' : st==='fresh' ? '● 原始示範資料' : '● 無法儲存（瀏覽器不允許）';
+  b.dataset.st = st; }
 function toast(m){ const t=$('#toast'); t.textContent=m; t.style.opacity=1; clearTimeout(t._h); t._h=setTimeout(()=>t.style.opacity=0,2200); }
 function showSQL(el, sql, params){
   let s = sql.trim().replace(/\n\s+/g,'\n  ');
@@ -819,7 +828,7 @@ function runSQL(){
   const sql = $('#sqlbox').value; const t0 = performance.now();
   try{
     const res = db.exec(sql); const ms = (performance.now()-t0).toFixed(1);
-    if(!res.length){ const n = db.getRowsModified(); $('#sqlOut').innerHTML = `<p class="small">執行成功，影響 <b>${n}</b> 筆資料。</p>`; $('#sqlMeta').textContent = `${ms} ms`; renderAll(); return; }
+    if(!res.length){ const n = db.getRowsModified(); $('#sqlOut').innerHTML = `<p class="small">執行成功，影響 <b>${n}</b> 筆資料。</p>`; $('#sqlMeta').textContent = `${ms} ms`; renderAll(); if(n>0) saveSoon(); return; }
     const r = res[res.length-1];
     const rows = r.values.map(v=>Object.fromEntries(r.columns.map((c,i)=>[c,v[i]])));
     $('#sqlOut').innerHTML = `<div class="tbl">${table(rows)}</div>`;
@@ -997,10 +1006,16 @@ function go(v){ if(!VIEWS.includes(v)) v='home';
 document.addEventListener('pointermove',e=>{const c=e.target.closest&&e.target.closest('.card,.note');if(!c)return;const r=c.getBoundingClientRect();c.style.setProperty('--mx',(e.clientX-r.left)+'px');c.style.setProperty('--my',(e.clientY-r.top)+'px');});
 document.querySelectorAll('#nav a').forEach(a=>a.addEventListener('click', e=>{ e.preventDefault(); go(a.getAttribute('href').slice(1)); }));
 function renderAll(){ renderHome(); renderTasks(); renderStudy(); renderRemind(); renderRewards(); renderCalendar(); renderInsights(); renderSchema(); }
-function resetDB(){ buildDB(); justDone.clear(); renderAll(); $('#logT').innerHTML='<span class="h">剛剛執行的 SQL</span>（資料已還原）'; toast('已還原原始資料'); }
+function exportDB(){ try{ const bytes=db.export(); db.create_function('NOW', () => NOW); const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'})); a.download='StudyTrack_'+new Date().toISOString().slice(0,10)+'.db'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),4000); toast('已匯出，換裝置時用「匯入資料」接上'); }catch(e){ toast('匯出失敗：'+e.message); } }
+async function importDB(inp){ const f=inp.files&&inp.files[0]; inp.value=''; if(!f) return; if(!confirm('匯入「'+f.name+'」會取代目前這台電腦上的資料，確定嗎？')) return;
+  try{ const nd=new SQL.Database(new Uint8Array(await f.arrayBuffer())); nd.exec('SELECT COUNT(*) FROM TaskTable'); nd.exec('SELECT COUNT(*) FROM StudentTable'); nd.create_function('NOW', () => NOW); db=nd; await saveNow(); justDone.clear(); fillStudents(); renderAll(); toast('匯入完成'); }catch(e){ toast('這個檔案不是 StudyTrack 的資料庫'); } }
+async function resetDB(){ if(!confirm('要清除這台電腦上儲存的修改，回到原始示範資料嗎？')) return; buildDB(); await idbPut(null); setSaveBadge('fresh'); justDone.clear(); renderAll(); $('#logT').innerHTML='<span class="h">剛剛執行的 SQL</span>（資料已還原）'; toast('已還原原始資料'); }
 
-initSqlJs().then(S=>{
-  SQL = S; buildDB(); fillStudents(); $('#stuS').value = '1'; $('#tmLen').dispatchEvent(new Event('change'));
+initSqlJs().then(async S=>{
+  SQL = S; const saved = await idbGet(); let loaded=false;
+  if(saved && saved.bytes){ try{ db = new SQL.Database(new Uint8Array(saved.bytes)); db.create_function('NOW', () => NOW); q('SELECT COUNT(*) n FROM TaskTable'); loaded=true; }catch(e){ loaded=false; } }
+  if(!loaded) buildDB();
+  setSaveBadge(loaded?'loaded':'fresh', loaded?saved.at:0); fillStudents(); $('#stuS').value = '1'; $('#tmLen').dispatchEvent(new Event('change'));
   const busy = q(`SELECT e.RecStd_FK s, COUNT(*) n FROM TaskTable t JOIN EnrollTable e ON t.EnrollID_FK=e.EnrollID WHERE t.CompletionStatus<>'已完成' AND t.ExpirationDate BETWEEN NOW() AND datetime(NOW(),'+3 days') GROUP BY e.RecStd_FK ORDER BY n DESC LIMIT 1`)[0];
   if(busy){ ['#stuR','#stuC','#stuG'].forEach(s=>$(s).value=String(busy.s)); }
   $('#presets').innerHTML = PRESETS.map((p,i)=>`<button type="button" onclick="setPreset(${i})">${p[0]}</button>`).join('');
@@ -1009,5 +1024,3 @@ initSqlJs().then(S=>{
 }).catch(err=>{ $('#loading').innerHTML = '<span class="err">資料庫載入失敗：'+esc(err.message)+'。請重新整理頁面。</span>'; });
 </script>
 
-
-</body></html>
